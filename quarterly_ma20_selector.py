@@ -84,6 +84,8 @@ def main():
     parser.add_argument("--max-rise", type=float, default=0.07,
                         help="类型2允许的次日最大涨幅，默认 0.07")
     parser.add_argument("--top", type=int, default=30)
+    parser.add_argument("--debug-code", default="",
+                        help="只复核某只股票，例如 002242.SZ")
     args = parser.parse_args()
 
     os.makedirs(args.outdir, exist_ok=True)
@@ -106,12 +108,24 @@ def main():
         raise RuntimeError("未找到最近交易日")
     base.log(f"最新交易日：{latest}")
 
-    # 2) 历史季度末
-    hist_start = (datetime.strptime(latest, "%Y%m%d")
+    # 2) 历史“已完成”季度末（不包含当前未走完的季度）
+    latest_dt = datetime.strptime(latest, "%Y%m%d")
+    q_start_month = ((latest_dt.month - 1) // 3) * 3 + 1
+    current_q_start = datetime(latest_dt.year, q_start_month, 1)
+    hist_end = (current_q_start - timedelta(days=1)).strftime("%Y%m%d")
+
+    hist_start = (datetime.strptime(hist_end, "%Y%m%d")
                   - timedelta(days=args.quarters * 100 + 400)).strftime("%Y%m%d")
-    q_all = quarter_end_trade_dates(api, hist_start, latest)
+    q_all = quarter_end_trade_dates(api, hist_start, hist_end)
     q_dates = q_all[-args.quarters:]
-    base.log(f"季度末样本：{q_dates[0]} ~ {q_dates[-1]}，共 {len(q_dates)} 个季度")
+    if len(q_dates) < args.quarters:
+        raise RuntimeError(
+            f"完整季度数据不足：需要 {args.quarters} 个，实际 {len(q_dates)} 个"
+        )
+    base.log(
+        f"历史完整季度：{q_dates[0]} ~ {q_dates[-1]}，共 {len(q_dates)} 个；"
+        f"当前季度从 {current_q_start.strftime('%Y-%m-%d')} 开始，使用最新价"
+    )
 
     # 3) 季度收盘 + 复权因子
     frames = []
@@ -201,6 +215,33 @@ def main():
     before = len(out)
     out = out[out["ts_code"].str.endswith((".SH", ".SZ"))].copy()
     base.log(f"剔除北交所 {before - len(out)} 只，保留沪深 {len(out)} 只")
+
+    if args.debug_code:
+        code = args.debug_code.strip().upper()
+        if code not in adj_close.index:
+            base.log(f"debug：{code} 不在有效样本中（季度数据不足或已退市）")
+            return
+        base.log(f"debug {code}：当前 {latest} 收盘 {float(cur.loc[code]):.3f}")
+        for d, v in zip(q_dates, adj_close.loc[code].values):
+            base.log(f"  {d} 前复权收盘 {v:.3f}")
+        row = out[out["ts_code"] == code]
+        if row.empty:
+            base.log("debug：该股票成交额为 0 或名称缺失，未进入最终名单")
+            return
+        r = row.iloc[0]
+        base.log(
+            f"  MA20 Q2/Q3/Q4 = {r.ma20_q2:.3f} / {r.ma20_q3:.3f} / {r.ma20_q4:.3f}"
+        )
+        base.log(
+            f"  上一季度斜率 Q3-Q2 = {r.prev_slope:.4f}；"
+            f"当前季度斜率 Q4-Q3 = {r.curr_slope:.4f}"
+        )
+        base.log(
+            f"  类型1（上季向下+本季向上）= "
+            f"{r.prev_slope < 0 and r.curr_slope > 0}；"
+            f"类型2所需涨幅 = {r.required_rise_pct:.2f}%"
+        )
+        return
 
     # 7) 两类条件
     type1 = out[(out["prev_slope"] < 0) & (out["curr_slope"] > 0)].copy()

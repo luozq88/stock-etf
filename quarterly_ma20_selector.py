@@ -197,6 +197,11 @@ def main():
     out = out[out["amount_yi"] > 0].copy()
     out = out.dropna(subset=["name"]).copy()
 
+    # 只保留沪深（剔除北交所 .BJ）
+    before = len(out)
+    out = out[out["ts_code"].str.endswith((".SH", ".SZ"))].copy()
+    base.log(f"剔除北交所 {before - len(out)} 只，保留沪深 {len(out)} 只")
+
     # 7) 两类条件
     type1 = out[(out["prev_slope"] < 0) & (out["curr_slope"] > 0)].copy()
     type1["type"] = "1-拐头向上"
